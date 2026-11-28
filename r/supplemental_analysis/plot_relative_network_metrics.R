@@ -94,7 +94,7 @@ plot_relative_heat_map <- function(
       oob = squish
     ) +
     labs(
-      x = "Population density",
+      x = expression("Population density, " * delta * italic(r)^2),
       y = "Avg. social capacity"
     ) +
     theme_ctokita() +

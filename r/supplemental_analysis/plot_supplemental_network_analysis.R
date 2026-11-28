@@ -944,3 +944,145 @@ ggsave(
   width = 110, height = 47.5, units = 'mm',
   dpi = 400
 )
+
+
+##########################
+# STAT: Source of network diameter variance at high density (reviewer R1.6)
+##########################
+# Fig. 2 is the mu_c = 50 slice of the full sweep
+diameter_sweep <- 
+  read.csv('data_derived/full_parameter_sweep_results.csv') %>% 
+  filter(k_cap_mean == 50, radius == 1)
+
+# Connectivity and the diameter distribution at each density
+diameter_summary <- 
+  diameter_sweep %>% 
+  group_by(population_density) %>% 
+  summarise(
+    n_runs                = n(),
+    frac_connected        = mean(network_is_connected == "True"),
+    max_components        = max(network_num_components),
+    min_largest_component = min(network_largest_component_size),
+    frac_diameter_3       = mean(network_diameter == 3),
+    frac_diameter_4       = mean(network_diameter == 4),
+    frac_diameter_5       = mean(network_diameter == 5),
+    mean_diameter         = mean(network_diameter),
+    sd_diameter           = sd(network_diameter),
+    sem_diameter          = sd(network_diameter) / sqrt(n()),
+    .groups = "drop"
+  ) %>% 
+  arrange(population_density)
+
+print(diameter_summary, n = Inf, width = Inf)
+
+# The stored networks in full_social_networks/ are a SEPARATE mu_c = 50 run from the
+# full sweep: they pair with select_density_results.csv, not full_parameter_sweep_results.csv.
+# Replicate numbers do not correspond between the two. That makes them an independent
+# sample at identical parameters, which is useful here as a second draw of the same experiment.
+independent_summary <- 
+  read.csv('data_derived/select_density_results.csv') %>% 
+  group_by(population_density) %>% 
+  summarise(
+    n_runs          = n(),
+    frac_connected  = mean(network_is_connected == "True"),
+    frac_diameter_4 = mean(network_diameter == 4),
+    mean_diameter   = mean(network_diameter),
+    .groups = "drop"
+  ) %>% 
+  arrange(population_density)
+
+print(independent_summary, n = Inf, width = Inf)
+
+# Eccentricity of every node in every stored network. A node's eccentricity is its
+# distance to the farthest node it can reach; the diameter is the maximum over all nodes,
+# so the nodes attaining it are the periphery. Takes about a minute over all 1,050 networks.
+data_dir <- "data_derived/full_social_networks/"
+edgelist_files <- list.files(data_dir, pattern = "^edgelist-")
+
+eccentricity_summary <- data.frame()
+for (file in edgelist_files) {
+  
+  density   <- as.numeric(gsub(".*density_([0-9.e+-]+)-.*", "\\1", file, perl = TRUE))
+  replicate <- as.numeric(gsub(".*replicate_([0-9]+)\\.csv", "\\1", file, perl = TRUE))
+  
+  edgelist <- read.csv(paste0(data_dir, file), header = TRUE)
+  nodelist_file <- gsub("^edgelist", "nodelist", file)
+  nodelist <- read.csv(paste0(data_dir, nodelist_file), header = TRUE)
+  
+  # Vertices from nodelist so isolates survive and vertex count is the true N
+  g <- graph_from_data_frame(edgelist, directed = FALSE, vertices = nodelist)
+  
+  node_eccentricity <- eccentricity(g)
+  node_degrees <- degree(g)
+  graph_diameter <- max(node_eccentricity)
+  periphery <- node_eccentricity == graph_diameter
+  
+  eccentricity_df <- data.frame(
+    population_density = density,
+    replicate = replicate,
+    connected = is_connected(g),   # independent check of the networkx result in model.py
+    n_components = components(g)$no,
+    diameter = graph_diameter,
+    n_periphery = sum(periphery),                      # nodes that set the diameter
+    n_below = sum(!periphery),                         # nodes one hop closer in
+    periphery_mean_degree = mean(node_degrees[periphery]),
+    population_mean_degree = mean(node_degrees),
+    # Where the periphery sits in the degree distribution
+    periphery_degree_pctile = 100 * mean(node_degrees <= max(node_degrees[periphery]))
+  )
+  
+  eccentricity_summary <- rbind(eccentricity_summary, eccentricity_df)
+  rm(g, edgelist, nodelist, node_eccentricity, node_degrees, periphery, eccentricity_df)
+}
+
+# Diameter from igraph should reproduce the networkx value stored in the results file
+diameter_agreement <- 
+  eccentricity_summary %>% 
+  mutate(density_key = signif(population_density, 12)) %>% 
+  left_join(
+    read.csv('data_derived/select_density_results.csv') %>% 
+      mutate(density_key = signif(population_density, 12)) %>% 
+      select(density_key, replicate, network_diameter),
+    by = c("density_key", "replicate")
+  ) %>% 
+  summarise(
+    n_runs      = n(),
+    n_matched   = sum(!is.na(network_diameter)),
+    n_agreeing  = sum(diameter == network_diameter, na.rm = TRUE),
+    n_connected = sum(connected)
+  )
+
+print(diameter_agreement)
+
+# How many nodes actually set the diameter, split by density regime
+periphery_by_regime <- 
+  eccentricity_summary %>% 
+  mutate(
+    regime = case_when(
+      population_density < 1   ~ "sparse (< 1)",
+      population_density < 100 ~ "transition (1-100)",
+      TRUE                     ~ "plateau (>= 100)"
+    )
+  ) %>% 
+  group_by(regime, diameter) %>% 
+  summarise(
+    n_runs           = n(),
+    median_periphery = median(n_periphery),
+    min_periphery    = min(n_periphery),
+    max_periphery    = max(n_periphery),
+    .groups = "drop"
+  )
+
+print(periphery_by_regime, n = Inf, width = Inf)
+
+# Every diameter-4 run on the plateau, with the degree of the nodes responsible
+plateau_diameter_4 <- 
+  eccentricity_summary %>% 
+  filter(population_density >= 100, diameter == 4) %>% 
+  select(
+    population_density, replicate, n_periphery,
+    periphery_mean_degree, population_mean_degree, periphery_degree_pctile
+  ) %>% 
+  arrange(population_density)
+
+print(as.data.frame(plateau_diameter_4), row.names = FALSE)
