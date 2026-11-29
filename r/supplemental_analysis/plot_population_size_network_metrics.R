@@ -25,8 +25,8 @@ predictor_pal <- c("size" = qual_pal[4], "capacity" = qual_pal[7])
 
 density_label <- expression("Population density, " * delta * italic(r)^2)
 population_size_label <- "Population\nsize, N"
-capacity_label <- "Social\ncapacity, μc"
-density_per_n_label <- "Population density relative\nto population size, δr²/N"
+capacity_label <- "Social\ncapacity, µc"
+density_per_n_label <- expression("Population density, " * delta * italic(r)^2 * "/" * italic(N))
 density_per_capacity_label <- expression("Population density, " * delta * italic(r)^2 * "/" * mu[c])
 
 # Every metric recorded, plus mean degree derived from network density
@@ -492,7 +492,7 @@ ggsave(
   gg_population_size_figure,
   filename = 'output/population_size_network_metrics.pdf',
   width    = 155,
-  height   = 50,  #extra height to account for double x axis line in third panel
+  height   = 50,  #kept from when the third panel carried a two-line x axis label
   units    = 'mm',
   dpi      = 400
 )
@@ -576,7 +576,7 @@ gg_capacity_collapse <-
   ) +
   coord_cartesian(clip = "off") +
   labs(
-    x = "Population density relative\nto social capacity, δr²/ mu_c",
+    x = density_per_capacity_label,
     y = "Normalized clustering"
   ) +
   theme_ctokita()
