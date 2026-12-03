@@ -72,7 +72,11 @@ class NetworkFormationModel:
         self.individuals['y'] = np.random.uniform(low=0, high=D, size=self.n)
         
         
-    def create_social_network(self, rounds: int, show_progress: bool = True) -> None:
+    def create_social_network(
+        self,
+        rounds: int,
+        show_progress: bool = True
+    ) -> None:
         """
         Form social ties among the placed individuals, filling in `self.social_network`.
         
@@ -86,46 +90,59 @@ class NetworkFormationModel:
         rounds :            number of tie formation attempts to run.
         show_progress :     whether to display a progress bar.
         """
+        # Ties are tracked in a numpy array with a running degree count, which keeps the per-round
+        # work off the pandas adjacency matrix. `self.social_network` is rebuilt at the end
+        adjacency = np.zeros((self.n, self.n), dtype=np.int64)
+        degree = np.zeros(self.n, dtype=np.int64)
+        node_ids = np.arange(self.n)
+
         # Calculate distances between all individuals
         distance_matrix = spatial.distance_matrix(
             self.individuals[['x', 'y']].values,
             self.individuals[['x', 'y']].values,
         )
-        
+
+        # Positions are fixed once the world is set up, so the distance term of the weighting
+        # function is the same every round and is calculated once here
+        distance_decay = (distance_matrix + self.r) ** -self.gamma
+
         # Loop through individuals, creating edges
         for _ in trange(rounds, disable=not show_progress, desc="Forming social network"):
-            
-            # Pick focal individual
-            i = np.random.choice(np.arange(self.n))
-            
-            # Only consider connection formation if agent has capacity
-            if self.social_network.iloc[i, :].sum() < self.k_limit[i]:
-                
-                # Get degree of all individuals and distance from focal individual
-                k = self.social_network.sum(axis=0).values
-                d = distance_matrix[i, :]
 
-                # Weighting function
-                w = (k + self.epsilon) * ((d + self.r) ** -self.gamma)
+            # Pick focal individual
+            i = np.random.choice(node_ids)
+
+            # Only consider connection formation if agent has capacity
+            if degree[i] < self.k_limit[i]:
+
+                # Weighting function, over the degree of all individuals and the pre-calculated
+                # distance decay from the focal individual
+                w = (degree + self.epsilon) * distance_decay[i]
                 w[i] = 0.0  # Zero out self
 
                 # Skip if no eligible candidates
                 if w.sum() <= 0:
                     continue
-            
+
                 # Normalize probabilities
                 p = w / w.sum()
-                
+
                 # Draw partner
-                j = np.random.choice(np.arange(self.n), p=p)
-                
+                j = np.random.choice(node_ids, p=p)
+
                 # Add social tie if possible
-                if (
-                        self.social_network.iloc[i, j] == 0 and
-                        self.social_network.iloc[j, :].sum() < self.k_limit[j]
-                ):
-                    self.social_network.loc[i, j] = 1
-                    self.social_network.loc[j, i] = 1
+                if adjacency[i, j] == 0 and degree[j] < self.k_limit[j]:
+                    adjacency[i, j] = 1
+                    adjacency[j, i] = 1
+                    degree[i] += 1
+                    degree[j] += 1
+
+        # Hand the finished network back in the DataFrame form the rest of the pipeline expects
+        self.social_network = pd.DataFrame(
+            adjacency,
+            index=range(self.n),
+            columns=range(self.n)
+        )
 
 
 def run_single_simulation(
