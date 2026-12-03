@@ -20,6 +20,7 @@ class NetworkFormationModel:
         k_cap_sd: float,
         epsilon: float = 0.1,
         radius: float = 1.0,
+        gamma: float = 2.0,
     ) -> None:
         """
         Initiate network formation model with specific parameters.
@@ -32,6 +33,7 @@ class NetworkFormationModel:
         k_cap_sd :      standard deviation of maximum degree limit.
         epsilon :       constant added to degree during network formation process.
         radius :        meximum distance for social connection formation
+        gamma :         distance decay exponent in the partner choice weighting.
         """
         # Hyperparameters
         self.n = n
@@ -39,6 +41,7 @@ class NetworkFormationModel:
         self.k_cap_sd = k_cap_sd
         self.epsilon = epsilon
         self.r = radius
+        self.gamma = gamma
         
         # Set individuals variables
         self.individuals = pd.DataFrame({'id': np.arange(n)})
@@ -69,8 +72,19 @@ class NetworkFormationModel:
         self.individuals['y'] = np.random.uniform(low=0, high=D, size=self.n)
         
         
-    def create_social_network(self, rounds: int, show_progress: bool = True):
+    def create_social_network(self, rounds: int, show_progress: bool = True) -> None:
         """
+        Form social ties among the placed individuals, filling in `self.social_network`.
+        
+        Each round draws one individual at random and, if that individual still has spare capacity,
+        draws a candidate partner with probability proportional to
+        `(degree + epsilon) * (distance + r)^-gamma`. The tie is formed only if the candidate also
+        has spare capacity.
+        
+        Parameters
+        ----------
+        rounds :            number of tie formation attempts to run.
+        show_progress :     whether to display a progress bar.
         """
         # Calculate distances between all individuals
         distance_matrix = spatial.distance_matrix(
@@ -92,7 +106,7 @@ class NetworkFormationModel:
                 d = distance_matrix[i, :]
 
                 # Weighting function
-                w = (k + self.epsilon) * ((d + self.r) ** -2)
+                w = (k + self.epsilon) * ((d + self.r) ** -self.gamma)
                 w[i] = 0.0  # Zero out self
 
                 # Skip if no eligible candidates
@@ -122,7 +136,8 @@ def run_single_simulation(
     k_cap_sd: float,
     radius: float,
     simulation_rounds: int,
-    return_network: bool = False
+    return_network: bool = False,
+    gamma: float = 2.0
 ) -> Dict[str, Any]:
     """
     Run a single simulation of a model and return results as a dictionary.
@@ -137,6 +152,7 @@ def run_single_simulation(
     radius :                maximum distance for social connection formation
     simulation_rounds :     number of rounds to run the simulation.
     return_network :        whether to return the social network as a pandas DataFrame. Default is False.
+    gamma :                 distance decay exponent in the partner choice weighting.
 
     Returns
     -------
@@ -148,6 +164,7 @@ def run_single_simulation(
         k_cap_mean=k_cap_mean,
         k_cap_sd=k_cap_sd,
         radius=radius,
+        gamma=gamma,
     )
     model_run.set_up_world(density=density)
     
@@ -163,6 +180,7 @@ def run_single_simulation(
         'k_cap_mean': k_cap_mean,
         'k_cap_sd': k_cap_sd,
         'radius': radius,
+        'gamma': gamma,
         'simulation_rounds': simulation_rounds,
         'population_density': density,
         'replicate': replicate,
