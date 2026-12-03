@@ -15,6 +15,13 @@ from typing import Dict, Any
 from . import model
 
 
+# Ways of choosing which friend of a friend to approach. 'shared' is the standard formulation
+# and the default: it reaches someone with probability rising in the number of friends they share
+# with the focal individual. 'uniform' is the variant, treating every individual two steps away
+# alike, and has to be asked for by name
+CLOSURE_RULES = ('shared', 'uniform')
+
+
 class TriadicClosureModel(model.NetworkFormationModel):
     
     def __init__(
@@ -25,7 +32,8 @@ class TriadicClosureModel(model.NetworkFormationModel):
         epsilon: float = 0.1,
         radius: float = 1.0,
         gamma: float = 2.0,
-        p_closure: float = 0.0
+        p_closure: float = 0.0,
+        closure_rule: str = 'shared'
     ) -> None:
         """
         Initiate network formation model with an additional triadic closure mechanism.
@@ -39,6 +47,8 @@ class TriadicClosureModel(model.NetworkFormationModel):
         radius :        meximum distance for social connection formation
         gamma :         distance decay exponent in the partner choice weighting.
         p_closure :     probability that a round draws its partner by triadic closure.
+        closure_rule :  'shared' picks a random friend and then a random friend of theirs,
+                        'uniform' draws the partner evenly from all friends of friends.
         """
         super().__init__(
             n=n,
@@ -49,6 +59,9 @@ class TriadicClosureModel(model.NetworkFormationModel):
             gamma=gamma
         )
         self.p_closure = p_closure
+        if closure_rule not in CLOSURE_RULES:
+            raise ValueError(f"closure_rule must be one of {CLOSURE_RULES}, got {closure_rule!r}")
+        self.closure_rule = closure_rule
         
         # Tie formation tallies, filled in by create_social_network
         self.closure_attempts = 0
@@ -76,6 +89,8 @@ class TriadicClosureModel(model.NetworkFormationModel):
         """
         Find the individuals two steps from `i` in the network as it currently stands.
         
+        Used by the 'uniform' closure rule, which treats all of them alike.
+        
         Parameters
         ----------
         adjacency :     current adjacency matrix of the social network.
@@ -94,6 +109,64 @@ class TriadicClosureModel(model.NetworkFormationModel):
         reachable[i] = False
         reachable &= adjacency[i] == 0
         return np.flatnonzero(reachable)
+    
+    
+    def _shared_friend_candidates(
+        self,
+        adjacency: np.ndarray,
+        i: int
+    ) -> np.ndarray:
+        """
+        Pick one of `i`'s friends at random and return that friend's own friends.
+        
+        Used by the default 'shared' closure rule. Drawing evenly from what this returns reaches
+        an individual with probability rising in the number of friends they share with `i`.
+        
+        Parameters
+        ----------
+        adjacency :     current adjacency matrix of the social network.
+        i :             index of the focal individual.
+        
+        Returns
+        -------
+        Indices of the chosen friend's friends, excluding `i` and `i`'s existing ties.
+        """
+        friends = np.flatnonzero(adjacency[i])
+        if friends.size == 0:
+            return np.empty(0, dtype=np.int64)
+        
+        # Route through one randomly chosen friend, so individuals reachable by several of
+        # i's friends come up more often
+        go_between = np.random.choice(friends)
+        candidates = np.flatnonzero(adjacency[go_between])
+        return candidates[(candidates != i) & (adjacency[i][candidates] == 0)]
+    
+    
+    def _draw_closure_partner(
+        self,
+        adjacency: np.ndarray,
+        i: int
+    ):
+        """
+        Draw a closure partner for `i` under the configured rule, or None if there is none.
+        
+        Parameters
+        ----------
+        adjacency :     current adjacency matrix of the social network.
+        i :             index of the focal individual.
+        
+        Returns
+        -------
+        Index of the chosen partner, or None when no friend of a friend is available.
+        """
+        if self.closure_rule == 'shared':
+            candidates = self._shared_friend_candidates(adjacency, i)
+        else:
+            candidates = self._friends_of_friends(adjacency, i)
+        
+        if candidates.size == 0:
+            return None
+        return np.random.choice(candidates)
     
     
     def create_social_network(
@@ -152,13 +225,13 @@ class TriadicClosureModel(model.NetworkFormationModel):
                 by_closure = False
                 if self.p_closure > 0 and np.random.random() < self.p_closure:
                     self.closure_attempts += 1
-                    candidates = self._friends_of_friends(adjacency, i)
+                    closure_partner = self._draw_closure_partner(adjacency, i)
                     
-                    # With no friends of friends to draw on there is nothing to close, so the
+                    # With no friend of a friend to draw on there is nothing to close, so the
                     # round falls back to the normal draw rather than being spent
-                    if candidates.size > 0:
+                    if closure_partner is not None:
                         by_closure = True
-                        j = np.random.choice(candidates)
+                        j = closure_partner
                     else:
                         self.closure_fallbacks += 1
                 
@@ -209,7 +282,8 @@ def run_single_closure_simulation(
     simulation_rounds: int,
     return_network: bool = False,
     gamma: float = 2.0,
-    p_closure: float = 0.0
+    p_closure: float = 0.0,
+    closure_rule: str = 'shared'
 ) -> Dict[str, Any]:
     """
     Run a single simulation of the triadic closure model and return results as a dictionary.
@@ -226,6 +300,7 @@ def run_single_closure_simulation(
     return_network :        whether to return the social network as a pandas DataFrame. Default is False.
     gamma :                 distance decay exponent in the partner choice weighting.
     p_closure :             probability that a round draws its partner by triadic closure.
+    closure_rule :          'shared' (default) or 'uniform'; see TriadicClosureModel.
 
     Returns
     -------
@@ -238,7 +313,8 @@ def run_single_closure_simulation(
         k_cap_sd=k_cap_sd,
         radius=radius,
         gamma=gamma,
-        p_closure=p_closure
+        p_closure=p_closure,
+        closure_rule=closure_rule
     )
     model_run.set_up_world(density=density)
     
@@ -256,6 +332,7 @@ def run_single_closure_simulation(
         'radius': radius,
         'gamma': gamma,
         'p_closure': p_closure,
+        'closure_rule': closure_rule,
         'simulation_rounds': simulation_rounds,
         'population_density': density,
         'replicate': replicate,

@@ -5,11 +5,15 @@
 # Control run for reviewer comment R2.4. The main model has no friend-of-friend
 # mechanism, so clustering can only come from spatial proximity, and the concern
 # is that the decline in clustering and modularity with density is therefore
-# partly built in. Here each round is, with probability p, a closure attempt:
-# the partner is drawn uniformly from the friends of the focal individual's
-# friends, which builds triangles regardless of distance. We ask whether the
-# decline survives, how much of it is left, and whether it still sits near
-# delta r^2 = 1.
+# partly built in. Here each round is, with probability p, a closure attempt,
+# which builds triangles regardless of distance.
+#
+# Two closure rules are run. "shared" is the standard formulation and the headline
+# control: it picks a random friend and then a random friend of theirs, so
+# individuals sharing many friends with the focal individual come up more often.
+# "uniform" is the variant, drawing the partner evenly from every friend of a
+# friend. Each rule gets its own figure; the shared one keeps the unsuffixed file
+# names, and every uniform output is labelled _uniform.
 #
 ###################################################
 
@@ -44,124 +48,77 @@ closure_legend <- expression("Triadic closure, " * italic(p))
 # Densities averaged at each end of the sweep to define a plateau
 plateau_densities <- 3
 
+# Closure rules to process, headline first
+closure_rules <- c("shared", "uniform")
+
+metric_labels <- c(
+  network_density           = 'Network density',
+  network_diameter          = 'Network diameter',
+  network_avg_shortest_path = 'Avg. shortest path',
+  network_clustering_coef   = 'Clustering coefficient',
+  network_modularity        = 'Modularity',
+  network_assortativity     = 'Assortativity'
+)
+
+crossover_metrics <- c('network_clustering_coef', 'network_modularity', 'network_avg_shortest_path')
+
 
 ##########################
 # Load simulation sweeps
 ##########################
-# Baseline is the mu_c = 50 slice of the main sweep, i.e. the Fig. 2 parameters. It was
-# run before closure existed, so it carries none of the closure bookkeeping columns
+# The standard rule is what the SI figure shows, so it takes the plain file names and the
+# uniform variant is named explicitly wherever it appears
+rule_suffix <- function(closure_rule) {
+  ifelse(closure_rule == "shared", "", paste0("_", closure_rule))
+}
+
+# Baseline is the mu_c = 50 slice of the main sweep, i.e. the Fig. 2 parameters. It was run
+# before closure existed, so it carries none of the closure bookkeeping columns and serves
+# as the p = 0 line under either rule
 baseline_closure <-
   read.csv('data_derived/full_parameter_sweep_results.csv') %>%
   filter(k_cap_mean == 50) %>%
-  mutate(
-    p_closure = 0,
-    share_ties_from_closure = 0
-  )
-
-closure_weak   <- read.csv('data_derived/sensitivity_analysis/select_density_results_pclosure0.1.csv')
-closure_medium <- read.csv('data_derived/sensitivity_analysis/select_density_results_pclosure0.3.csv')
-closure_strong <- read.csv('data_derived/sensitivity_analysis/select_density_results_pclosure0.5.csv')
+  mutate(p_closure = 0, share_ties_from_closure = 0)
 
 # bind_rows rather than rbind: the closure runs carry extra bookkeeping columns
 # (closure attempts, fallbacks, ties by source) that the baseline has no counterpart for
-closure_runs <-
-  baseline_closure %>%
-  bind_rows(closure_weak) %>%
-  bind_rows(closure_medium) %>%
-  bind_rows(closure_strong) %>%
-  mutate(p_closure = factor(p_closure, levels = closure_levels))
+load_closure_runs <- function(closure_rule) {
+  closure_runs <- baseline_closure
+  for (p_closure in setdiff(closure_levels, "0")) {
+    path <- sprintf(
+      'data_derived/sensitivity_analysis/select_density_results_pclosure%s%s.csv',
+      p_closure, rule_suffix(closure_rule)
+    )
+    closure_runs <- bind_rows(closure_runs, read.csv(path))
+  }
+  closure_runs <- closure_runs %>% mutate(p_closure = factor(p_closure, levels = closure_levels))
+  return(closure_runs)
+}
 
-closure_sweep <-
-  closure_runs %>%
-  select(p_closure, radius, population_density, network_density:network_assortativity, -network_is_connected) %>%
-  gather('metric', 'value', -p_closure, -radius, -population_density) %>%
-  group_by(p_closure, radius, population_density, metric) %>%
-  summarise(
-    mean = mean(value),
-    sd = sd(value),
-    replicates = n(),
-    .groups = "drop"
-  ) %>%
-  arrange(metric, population_density) %>%
-  # Normalize density
-  mutate(
-    population_density_just_delta = population_density,
-    population_density = population_density * radius**2
-  )
-
-
-##########################
-# STAT: Run integrity and connectivity
-##########################
-run_integrity <-
-  closure_runs %>%
-  group_by(p_closure) %>%
-  summarise(
-    runs = n(),
-    densities = n_distinct(population_density),
-    replicates_per_density = n_distinct(replicate),
-    simulation_rounds = first(simulation_rounds),
-    # Written out by pandas, so this arrives as "True"/"False" rather than logical
-    share_connected = mean(network_is_connected == "True"),
-    max_components = max(network_num_components),
-    assortativity_na = sum(is.na(network_assortativity)),
-    .groups = "drop"
-  )
-
-print(as.data.frame(run_integrity))
+summarise_closure_sweep <- function(closure_runs) {
+  closure_sweep <-
+    closure_runs %>%
+    select(p_closure, radius, population_density, network_density:network_assortativity, -network_is_connected) %>%
+    gather('metric', 'value', -p_closure, -radius, -population_density) %>%
+    group_by(p_closure, radius, population_density, metric) %>%
+    summarise(
+      mean = mean(value),
+      sd = sd(value),
+      replicates = n(),
+      .groups = "drop"
+    ) %>%
+    arrange(metric, population_density) %>%
+    # Normalize density
+    mutate(
+      population_density_just_delta = population_density,
+      population_density = population_density * radius**2
+    )
+  return(closure_sweep)
+}
 
 
 ##########################
-# STAT: How much of each network the closure mechanism built
-##########################
-# p is the share of eligible rounds, not of ties, so the realized share is what
-# says how hard the mechanism actually worked at each density
-closure_share <-
-  closure_runs %>%
-  group_by(p_closure, population_density) %>%
-  summarise(
-    share_ties_from_closure = mean(share_ties_from_closure),
-    .groups = "drop"
-  ) %>%
-  spread(p_closure, share_ties_from_closure)
-
-print(as.data.frame(closure_share))
-
-
-##########################
-# STAT: Plateau levels and the size of the decline
-##########################
-# `mean` is a column here, so the averaging function is qualified
-plateau_levels <-
-  closure_sweep %>%
-  group_by(p_closure, metric) %>%
-  arrange(population_density, .by_group = TRUE) %>%
-  summarise(
-    low_plateau  = base::mean(head(mean, plateau_densities)),
-    high_plateau = base::mean(tail(mean, plateau_densities)),
-    change       = low_plateau - high_plateau,
-    .groups = "drop"
-  ) %>%
-  arrange(metric, p_closure)
-
-print(as.data.frame(plateau_levels))
-
-# How much of the baseline decline each closure level leaves standing
-change_vs_baseline <-
-  plateau_levels %>%
-  select(metric, p_closure, change) %>%
-  spread(p_closure, change) %>%
-  mutate(
-    share_left_p0.1 = `0.1` / `0`,
-    share_left_p0.3 = `0.3` / `0`,
-    share_left_p0.5 = `0.5` / `0`
-  )
-
-print(as.data.frame(change_vs_baseline))
-
-
-##########################
-# STAT: Crossover locations and widths
+# Crossover helpers
 ##########################
 # Same method as r/supplemental_analysis/plot_population_size_network_metrics.R,
 # which carries the general (bootstrapped) version of these helpers. Curves run
@@ -215,49 +172,9 @@ find_edges <- function(data, metric_name, targets = c(0.9, 0.5, 0.1)) {
   return(edges)
 }
 
-crossover_metrics <- c('network_clustering_coef', 'network_modularity', 'network_avg_shortest_path')
-
-crossover_edges <-
-  lapply(crossover_metrics, function(metric_name) find_edges(closure_sweep, metric_name)) %>%
-  bind_rows() %>%
-  select(metric, p_closure, target, log_density, density)
-
-print(as.data.frame(crossover_edges))
-
-# Width of the crossover, onset to completion, and where its midpoint sits
-crossover_width <-
-  crossover_edges %>%
-  select(metric, p_closure, target, log_density) %>%
-  spread(target, log_density) %>%
-  mutate(
-    midpoint_log_density = `0.5`,
-    width_decades = `0.1` - `0.9`
-  ) %>%
-  select(metric, p_closure, midpoint_log_density, width_decades)
-
-print(as.data.frame(crossover_width))
-
 
 ##########################
-# STAT: The clustering floor
-##########################
-# How far closure lifts the high-density end above the baseline, and how much of
-# the baseline's decline is left once that floor is in place
-clustering_floor <-
-  plateau_levels %>%
-  filter(metric == 'network_clustering_coef') %>%
-  select(p_closure, low_plateau, high_plateau, change) %>%
-  mutate(
-    floor_above_baseline = high_plateau - high_plateau[p_closure == "0"],
-    low_below_baseline   = low_plateau - low_plateau[p_closure == "0"],
-    share_of_baseline_change = change / change[p_closure == "0"]
-  )
-
-print(as.data.frame(clustering_floor))
-
-
-##########################
-# PLOT: Network metrics under different closure probabilities
+# Plot helpers
 ##########################
 # Custom function to plot the metric of choice, one line per closure probability
 plot_density_sweep_closure <- function(data, metric_name, metric_label, pal) {
@@ -305,82 +222,6 @@ plot_density_sweep_closure <- function(data, metric_name, metric_label, pal) {
   return(gg_metric_plot)
 }
 
-
-# Individual metric plots
-gg_density_closure <- plot_density_sweep_closure(
-  data = closure_sweep,
-  metric_name = 'network_density',
-  metric_label = 'Network density',
-  pal = closure_pal
-)
-
-gg_diameter_closure <- plot_density_sweep_closure(
-  data = closure_sweep,
-  metric_name = 'network_diameter',
-  metric_label = 'Network diameter',
-  pal = closure_pal
-)
-
-gg_shortest_path_closure <- plot_density_sweep_closure(
-  data = closure_sweep,
-  metric_name = 'network_avg_shortest_path',
-  metric_label = 'Avg. shortest path',
-  pal = closure_pal
-)
-
-gg_clustering_closure <- plot_density_sweep_closure(
-  data = closure_sweep,
-  metric_name = 'network_clustering_coef',
-  metric_label = 'Clustering coefficient',
-  pal = closure_pal
-)
-
-gg_modularity_closure <- plot_density_sweep_closure(
-  data = closure_sweep,
-  metric_name = 'network_modularity',
-  metric_label = 'Modularity',
-  pal = closure_pal
-)
-
-gg_assortativity_closure <- plot_density_sweep_closure(
-  data = closure_sweep,
-  metric_name = 'network_assortativity',
-  metric_label = 'Assortativity',
-  pal = closure_pal
-)
-
-# Plot full grid
-gg_density_closure_grid <-
-  (
-    gg_density_closure + gg_diameter_closure +
-      gg_shortest_path_closure + gg_clustering_closure +
-      gg_modularity_closure + gg_assortativity_closure
-  ) +
-  plot_layout(ncol = 2, guides = 'collect')
-
-ggsave(
-  gg_density_closure_grid,
-  filename = 'output/suppl_network_analysis/triadic_closure_sweep.pdf',
-  width    = 115,
-  height   = 135,
-  units    = 'mm',
-  dpi      = 400
-)
-
-
-##########################
-# PLOT: Rescaled clustering and modularity, as insets
-##########################
-# Each curve runs from 1 at the low-density plateau to 0 at the high-density plateau,
-# so the position and width of the crossover can be compared across closure levels
-closure_normalized <-
-  closure_sweep %>%
-  filter(metric %in% c('network_clustering_coef', 'network_modularity')) %>%
-  group_by(metric) %>%
-  group_modify(~ normalize_curve(.x)) %>%
-  ungroup()
-
-
 # Custom function to plot one rescaled metric, styled to match the interaction radius
 # inset in plot_supplemental_network_analysis.R so it can sit inside its parent panel
 plot_normalized_inset_closure <- function(data, metric_name, pal) {
@@ -418,33 +259,151 @@ plot_normalized_inset_closure <- function(data, metric_name, pal) {
 }
 
 
-gg_clustering_inset <- plot_normalized_inset_closure(
-  data = closure_normalized,
-  metric_name = 'network_clustering_coef',
-  pal = closure_pal
-)
+##########################
+# Stats and figures, one rule at a time
+##########################
+build_closure_outputs <- function(closure_rule) {
+  cat("\n\n==================== closure rule:", closure_rule, "====================\n")
+  closure_runs <- load_closure_runs(closure_rule)
+  closure_sweep <- summarise_closure_sweep(closure_runs)
 
-ggsave(
-  gg_clustering_inset,
-  filename = 'output/suppl_network_analysis/triadic_closure_sweep_clustering_inset.pdf',
-  width    = 22,
-  height   = 22,
-  units    = 'mm',
-  dpi      = 400
-)
+  # STAT: Run integrity and connectivity
+  cat("\n-- run integrity --\n")
+  print(as.data.frame(
+    closure_runs %>%
+      group_by(p_closure) %>%
+      summarise(
+        runs = n(),
+        densities = n_distinct(population_density),
+        replicates_per_density = n_distinct(replicate),
+        # Written out by pandas, so this arrives as "True"/"False" rather than logical
+        share_connected = mean(network_is_connected == "True"),
+        max_components = max(network_num_components),
+        .groups = "drop"
+      )
+  ))
+
+  # STAT: How much of each network the closure mechanism built. p is the share of eligible
+  # rounds, not of ties, so the realized share is what says how hard the mechanism worked
+  cat("\n-- share of ties formed by closure --\n")
+  print(as.data.frame(
+    closure_runs %>%
+      group_by(p_closure, population_density) %>%
+      summarise(share = round(mean(share_ties_from_closure), 3), .groups = "drop") %>%
+      spread(p_closure, share)
+  ))
+
+  # STAT: Plateau levels and the size of the decline. `mean` is a column here, so the
+  # averaging function is qualified
+  plateau_levels <-
+    closure_sweep %>%
+    group_by(p_closure, metric) %>%
+    arrange(population_density, .by_group = TRUE) %>%
+    summarise(
+      low_plateau  = base::mean(head(mean, plateau_densities)),
+      high_plateau = base::mean(tail(mean, plateau_densities)),
+      change       = low_plateau - high_plateau,
+      .groups = "drop"
+    ) %>%
+    filter(metric %in% names(metric_labels)) %>%
+    arrange(metric, p_closure)
+
+  cat("\n-- plateau levels and change --\n")
+  print(as.data.frame(plateau_levels %>% mutate(across(where(is.numeric), ~ round(.x, 4)))))
+
+  cat("\n-- share of the baseline decline left standing --\n")
+  print(as.data.frame(
+    plateau_levels %>%
+      select(metric, p_closure, change) %>%
+      spread(p_closure, change) %>%
+      mutate(across(all_of(setdiff(closure_levels, "0")), ~ round(.x / `0`, 3)))
+  ))
+
+  # STAT: Crossover locations and widths
+  crossover_edges <-
+    lapply(crossover_metrics, function(metric_name) find_edges(closure_sweep, metric_name)) %>%
+    bind_rows()
+
+  cat("\n-- crossover midpoint and width, in decades --\n")
+  print(as.data.frame(
+    crossover_edges %>%
+      select(metric, p_closure, target, log_density) %>%
+      spread(target, log_density) %>%
+      mutate(
+        midpoint_log_density = round(`0.5`, 3),
+        width_decades = round(`0.1` - `0.9`, 3)
+      ) %>%
+      select(metric, p_closure, midpoint_log_density, width_decades)
+  ))
+
+  # PLOT: six panels, one line per closure probability
+  metric_plots <- lapply(names(metric_labels), function(metric_name) {
+    plot_density_sweep_closure(
+      data = closure_sweep,
+      metric_name = metric_name,
+      metric_label = metric_labels[[metric_name]],
+      pal = closure_pal
+    )
+  })
+
+  gg_density_closure_grid <-
+    wrap_plots(metric_plots) +
+    plot_layout(ncol = 2, guides = 'collect')
+
+  ggsave(
+    gg_density_closure_grid,
+    filename = sprintf(
+      'output/suppl_network_analysis/triadic_closure%s_sweep.pdf',
+      rule_suffix(closure_rule)
+    ),
+    width    = 115,
+    height   = 135,
+    units    = 'mm',
+    dpi      = 400
+  )
+
+  # PLOT: rescaled clustering and modularity, as insets. Each curve runs from 1 at the
+  # low-density plateau to 0 at the high-density plateau, so the position and width of
+  # the crossover can be compared across closure levels
+  closure_normalized <-
+    closure_sweep %>%
+    filter(metric %in% c('network_clustering_coef', 'network_modularity')) %>%
+    group_by(metric) %>%
+    group_modify(~ normalize_curve(.x)) %>%
+    ungroup()
+
+  for (metric_name in c('network_clustering_coef', 'network_modularity')) {
+    inset_label <- ifelse(metric_name == 'network_clustering_coef', 'clustering', 'modularity')
+    ggsave(
+      plot_normalized_inset_closure(closure_normalized, metric_name, closure_pal),
+      filename = sprintf(
+        'output/suppl_network_analysis/triadic_closure%s_sweep_%s_inset.pdf',
+        rule_suffix(closure_rule), inset_label
+      ),
+      width    = 22,
+      height   = 22,
+      units    = 'mm',
+      dpi      = 400
+    )
+  }
+
+  return(plateau_levels %>% mutate(closure_rule = closure_rule))
+}
 
 
-gg_modularity_inset <- plot_normalized_inset_closure(
-  data = closure_normalized,
-  metric_name = 'network_modularity',
-  pal = closure_pal
-)
+all_plateaus <- bind_rows(lapply(closure_rules, build_closure_outputs))
 
-ggsave(
-  gg_modularity_inset,
-  filename = 'output/suppl_network_analysis/triadic_closure_sweep_modularity_inset.pdf',
-  width    = 22,
-  height   = 22,
-  units    = 'mm',
-  dpi      = 400
-)
+
+##########################
+# STAT: The two rules side by side
+##########################
+# The question the second rule answers: does the decline survive the closure rule that
+# builds triangles most efficiently, not just the conservative one
+cat("\n\n==================== uniform vs shared ====================\n")
+print(as.data.frame(
+  all_plateaus %>%
+    filter(metric %in% c('network_clustering_coef', 'network_modularity')) %>%
+    select(metric, closure_rule, p_closure, low_plateau, high_plateau, change) %>%
+    mutate(across(where(is.numeric), ~ round(.x, 4))) %>%
+    arrange(metric, p_closure, closure_rule)
+))
