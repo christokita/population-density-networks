@@ -283,7 +283,8 @@ def run_single_closure_simulation(
     return_network: bool = False,
     gamma: float = 2.0,
     p_closure: float = 0.0,
-    closure_rule: str = 'shared'
+    closure_rule: str = 'shared',
+    epsilon: float = 0.1
 ) -> Dict[str, Any]:
     """
     Run a single simulation of the triadic closure model and return results as a dictionary.
@@ -301,6 +302,7 @@ def run_single_closure_simulation(
     gamma :                 distance decay exponent in the partner choice weighting.
     p_closure :             probability that a round draws its partner by triadic closure.
     closure_rule :          'shared' (default) or 'uniform'; see TriadicClosureModel.
+    epsilon :               popularity offset added to degree in the partner choice weighting.
 
     Returns
     -------
@@ -311,6 +313,7 @@ def run_single_closure_simulation(
         n=n,
         k_cap_mean=k_cap_mean,
         k_cap_sd=k_cap_sd,
+        epsilon=epsilon,
         radius=radius,
         gamma=gamma,
         p_closure=p_closure,
@@ -321,8 +324,9 @@ def run_single_closure_simulation(
     # Run simulation
     model_run.create_social_network(rounds=simulation_rounds, show_progress=False)
     
-    # Analyze network structure
+    # Analyze network structure, and how full it got relative to everyone's capacity
     network_structure, community_membership = model.analyze_network_structure(model_run.social_network)
+    capacity_fill = model.analyze_capacity_fill(model_run.social_network, model_run.k_limit)
     
     # Create result dictionary
     result_dict = {
@@ -331,6 +335,7 @@ def run_single_closure_simulation(
         'k_cap_sd': k_cap_sd,
         'radius': radius,
         'gamma': gamma,
+        'epsilon': epsilon,
         'p_closure': p_closure,
         'closure_rule': closure_rule,
         'simulation_rounds': simulation_rounds,
@@ -343,6 +348,7 @@ def run_single_closure_simulation(
         'share_ties_from_closure': model_run.share_ties_from_closure,
     }
     result_dict.update(network_structure.to_dict())
+    result_dict.update(capacity_fill)
     if return_network:
         result_dict['social_network'] = model_run.social_network
         node_attrs = model_run.individuals.copy()  # id, x, y

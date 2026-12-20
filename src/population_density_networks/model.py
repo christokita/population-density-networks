@@ -154,7 +154,8 @@ def run_single_simulation(
     radius: float,
     simulation_rounds: int,
     return_network: bool = False,
-    gamma: float = 2.0
+    gamma: float = 2.0,
+    epsilon: float = 0.1
 ) -> Dict[str, Any]:
     """
     Run a single simulation of a model and return results as a dictionary.
@@ -170,6 +171,7 @@ def run_single_simulation(
     simulation_rounds :     number of rounds to run the simulation.
     return_network :        whether to return the social network as a pandas DataFrame. Default is False.
     gamma :                 distance decay exponent in the partner choice weighting.
+    epsilon :               popularity offset added to degree in the partner choice weighting.
 
     Returns
     -------
@@ -180,6 +182,7 @@ def run_single_simulation(
         n=n,
         k_cap_mean=k_cap_mean,
         k_cap_sd=k_cap_sd,
+        epsilon=epsilon,
         radius=radius,
         gamma=gamma,
     )
@@ -188,8 +191,9 @@ def run_single_simulation(
     # Run simulation
     model_run.create_social_network(rounds=simulation_rounds, show_progress=False)
     
-    # Analyze network structure
+    # Analyze network structure, and how full it got relative to everyone's capacity
     network_structure, community_membership = analyze_network_structure(model_run.social_network)
+    capacity_fill = analyze_capacity_fill(model_run.social_network, model_run.k_limit)
     
     # Create result dictionary
     result_dict = {
@@ -198,11 +202,13 @@ def run_single_simulation(
         'k_cap_sd': k_cap_sd,
         'radius': radius,
         'gamma': gamma,
+        'epsilon': epsilon,
         'simulation_rounds': simulation_rounds,
         'population_density': density,
         'replicate': replicate,
     }
     result_dict.update(network_structure.to_dict())
+    result_dict.update(capacity_fill)
     if return_network:
         result_dict['social_network'] = model_run.social_network
         node_attrs = model_run.individuals.copy()  # id, x, y
@@ -257,4 +263,29 @@ def analyze_network_structure(network: pd.DataFrame) -> tuple[pd.Series, dict[in
         'network_assortativity': nx.degree_assortativity_coefficient(g)
     })
     return metrics, membership
-    
+
+
+def analyze_capacity_fill(
+    network: pd.DataFrame,
+    k_limit: np.ndarray
+) -> dict[str, float]:
+    """
+    Measure how full the final social network is relative to each individual's social capacity.
+
+    Parameters
+    ----------
+    network :   adjacency matrix of the final social network.
+    k_limit :   each individual's social capacity, in the same order as the network.
+
+    Returns
+    -------
+    Share of total capacity filled, and share of individuals at capacity.
+    """
+    # A tie can form while degree < k_limit, so a capacity of 3.2 lets degree reach 4: the
+    # capacity an individual can actually fill is k_limit rounded up
+    effective_capacity = np.ceil(k_limit)
+    degree = network.values.sum(axis=1)
+    return {
+        'frac_capacity_filled': degree.sum() / effective_capacity.sum(),
+        'frac_at_capacity': np.mean(degree >= effective_capacity),
+    }
