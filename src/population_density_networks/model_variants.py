@@ -356,3 +356,139 @@ def run_single_closure_simulation(
         node_attrs['community'] = node_attrs['id'].map(community_membership)
         result_dict['node_attributes'] = node_attrs
     return result_dict
+
+
+class TieLoggingModel(model.NetworkFormationModel):
+    
+    def create_social_network(
+        self,
+        rounds: int,
+        show_progress: bool = True
+    ) -> None:
+        """
+        Form social ties exactly as the base model does, recording each tie as it forms.
+        
+        The log is kept in `self.tie_log`, one row per tie in the order formed: the round it formed
+        in (counting from 1), the focal individual `i` and the partner `j`. Logging draws no random
+        numbers, so a seeded run gives the same network as the base model.
+        
+        Parameters
+        ----------
+        rounds :            number of tie formation attempts to run.
+        show_progress :     whether to display a progress bar.
+        """
+        # Ties are tracked in a numpy array with a running degree count, as in the base model
+        adjacency = np.zeros((self.n, self.n), dtype=np.int64)
+        degree = np.zeros(self.n, dtype=np.int64)
+        node_ids = np.arange(self.n)
+        tie_log = []
+        
+        # Calculate distances between all individuals, and the distance term of the weighting function
+        distance_matrix = spatial.distance_matrix(
+            self.individuals[['x', 'y']].values,
+            self.individuals[['x', 'y']].values,
+        )
+        distance_decay = (distance_matrix + self.r) ** -self.gamma
+        
+        # Loop through individuals, creating edges
+        for step in trange(1, rounds + 1, disable=not show_progress, desc="Forming social network"):
+            
+            # Pick focal individual
+            i = np.random.choice(node_ids)
+            
+            # Only consider connection formation if agent has capacity
+            if degree[i] < self.k_limit[i]:
+                
+                # Weighting function, over the degree of all individuals and the pre-calculated
+                # distance decay from the focal individual
+                w = (degree + self.epsilon) * distance_decay[i]
+                w[i] = 0.0  # Zero out self
+                
+                # Skip if no eligible candidates
+                if w.sum() <= 0:
+                    continue
+                
+                # Normalize probabilities
+                p = w / w.sum()
+                
+                # Draw partner
+                j = np.random.choice(node_ids, p=p)
+                
+                # Add social tie if possible, and log it
+                if adjacency[i, j] == 0 and degree[j] < self.k_limit[j]:
+                    adjacency[i, j] = 1
+                    adjacency[j, i] = 1
+                    degree[i] += 1
+                    degree[j] += 1
+                    tie_log.append((step, i, j))
+        
+        # Hand back the finished network, as in the base model, along with the log
+        self.social_network = pd.DataFrame(
+            adjacency,
+            index=range(self.n),
+            columns=range(self.n)
+        )
+        self.tie_log = pd.DataFrame(tie_log, columns=['step', 'i', 'j'], dtype=np.int64)
+
+
+def run_single_logged_simulation(
+    density: float,
+    replicate: int,
+    seed: int,
+    n: int,
+    k_cap_mean: float,
+    k_cap_sd: float,
+    radius: float,
+    simulation_rounds: int,
+    gamma: float = 2.0,
+    epsilon: float = 0.1
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Run a single seeded simulation of the tie logging model.
+
+    Parameters
+    ----------
+    density :               desired population density.
+    replicate :             replicate number.
+    seed :                  random seed set before the model is built.
+    n :                     number of individuals.
+    k_cap_mean :            average maximum degree limit.
+    k_cap_sd :              standard deviation of maximum degree limit.
+    radius :                maximum distance for social connection formation
+    simulation_rounds :     number of rounds to run the simulation.
+    gamma :                 distance decay exponent in the partner choice weighting.
+    epsilon :               popularity offset added to degree in the partner choice weighting.
+
+    Returns
+    -------
+    The tie log, and the individuals with their positions and capacities.
+    """
+    # Initialize model
+    np.random.seed(seed)
+    model_run = TieLoggingModel(
+        n=n,
+        k_cap_mean=k_cap_mean,
+        k_cap_sd=k_cap_sd,
+        epsilon=epsilon,
+        radius=radius,
+        gamma=gamma
+    )
+    model_run.set_up_world(density=density)
+    
+    # Run simulation
+    model_run.create_social_network(rounds=simulation_rounds, show_progress=False)
+    
+    # Label both tables with the run they came from. A tie can form while degree < k_limit, so the
+    # most ties an individual can hold is k_limit rounded up
+    run_labels = {'population_density': density, 'replicate': replicate, 'seed': seed}
+    ties = model_run.tie_log.assign(**run_labels)
+    individuals = model_run.individuals.assign(
+        k_limit=model_run.k_limit,
+        capacity=np.ceil(model_run.k_limit).astype(int),
+        **run_labels
+    )
+    label_columns = list(run_labels)
+    return (
+        ties[label_columns + ['step', 'i', 'j']],
+        individuals[label_columns + ['id', 'x', 'y', 'k_limit', 'capacity']]
+    )
