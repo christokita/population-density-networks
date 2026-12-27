@@ -173,3 +173,8 @@ cython_debug/
 
 # Misc
 *.DS_Store
+# Cached brms model fits
+data_derived/contagion_effect_size_fits/
+
+# Capacity fill tie log (regenerated from seeds)
+data_derived/sensitivity_analysis/capacity_fill_tie_log.csv.gz
