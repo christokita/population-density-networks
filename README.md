@@ -159,5 +159,8 @@ Most sweeps do not set a random seed. Rerunning them will give slightly differen
 ## Citation
 I will add a citation for the accompanying paper here once it is available. Until then, please link to this repository if you use the code or data.
 
+## License
+This project is available under the [MIT License](LICENSE).
+
 ## Contact
 Questions are welcome through [GitHub issues](https://github.com/christokita/population-density-networks/issues).
